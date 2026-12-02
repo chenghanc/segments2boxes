@@ -1,0 +1,13 @@
+# Python 虛擬環境與快取
+/venv/
+/.venv/
+__pycache__/
+*.py[cod]
+
+# 本機資料壓縮檔與轉檔輸出
+/poly.zip
+/boxes/
+/boxes_sample/
+
+# macOS
+.DS_Store
