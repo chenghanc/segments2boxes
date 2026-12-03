@@ -11,3 +11,7 @@ __pycache__/
 
 # macOS
 .DS_Store
+
+# SAM 權重與產生的多邊形標註
+/*.pt
+labels-segment/
