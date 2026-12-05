@@ -76,13 +76,25 @@ diff -u box-pred-evaluation/summary.csv rerun/box-pred-evaluation/summary.csv
 
 ### 重現評估結果（種子 42）
 
-在專案根目錄執行以下指令，從 `box/` 重新產生模擬預測並執行 IoU 評估。
+在專案根目錄指定 YOLO 五欄標註資料夾。省略參數時使用 `box/`。
 
 ```bash
-./reproduce_seed_42.sh
+./reproduce_seed_42.sh box
+./reproduce_seed_42.sh cars
 ```
 
-結果存於 `repro-seed-42/`。腳本會將預測檔及兩份 CSV 與基準比對，全部一致後自動更新下方兩張表格。如有差異，腳本會列出差異並停止。[重現腳本](reproduce_seed_42.sh)
+腳本使用種子 42 產生模擬預測，並以 IoU ≥ 0.5 評估。重跑結果存於 GT 旁的 `repro-seed-42/`，已有的預測檔和報表會用來比對；缺少的輸出會建立為 `<資料集>-pred/` 和 `<資料集>-pred-evaluation/`。
+
+### 將評估結果寫入 README
+
+`update_readme_tables.py` 是選用的報表工具。它讀取既有的 `per_image.csv` 和 `summary.csv`，把逐圖、整體與各類別數值寫成 Markdown 表格。請在評估完成後手動執行。
+
+```bash
+python3 update_readme_tables.py --report-dir box-pred-evaluation
+python3 update_readme_tables.py --report-dir cars-pred-evaluation
+```
+
+工具會從上述報表目錄名稱辨識 `box` 或 `cars`，並更新對應的表格。首次寫入 `cars` 時會新增該區段。自訂報表目錄名稱時，可用 `--dataset box` 或 `--dataset cars` 指定。
 
 ### 逐圖結果
 
