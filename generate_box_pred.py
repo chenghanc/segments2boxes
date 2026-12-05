@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 def read_annotations(source: Path) -> dict[str, list[tuple]]:
     annotations = {}
-    for path in sorted(source.glob("*.txt")):
+    for path in sorted(p for p in source.rglob("*.txt") if p.is_file()):
         boxes = []
         for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
             fields = line.split()
@@ -26,7 +26,7 @@ def read_annotations(source: Path) -> dict[str, list[tuple]]:
             except ValueError as exc:
                 raise ValueError(f"{path}:{number} {exc}") from exc
             boxes.append((class_id, x, y, w, h))
-        annotations[path.name] = boxes
+        annotations[path.relative_to(source).as_posix()] = boxes
     return annotations
 
 
@@ -41,7 +41,9 @@ def jitter(box, rng):
     return (left + right) / 2, (top + bottom) / 2, right - left, bottom - top
 
 
-def simulate_image(filename, boxes, classes, rng):
+def simulate_image(boxes, classes, rng):
+    if not classes:
+        return []
     predictions = []
     for class_id, *box in boxes:
         if rng.random() < 0.07:
@@ -55,7 +57,7 @@ def simulate_image(filename, boxes, classes, rng):
             if rng.random() < 0.04:
                 predictions.append((class_id, *jitter(box, rng), rng.uniform(0.25, 0.65)))
 
-    # 每張圖另加一個與所有標註框都不相交的背景誤檢。
+    # 找得到空白區域時才加入背景誤檢。
     for _ in range(200):
         x, y = rng.uniform(0.05, 0.95), rng.uniform(0.05, 0.95)
         w, h = rng.uniform(0.025, 0.07), rng.uniform(0.025, 0.07)
@@ -63,8 +65,6 @@ def simulate_image(filename, boxes, classes, rng):
                for _, gx, gy, gw, gh in boxes):
             predictions.append((rng.choice(classes), x, y, w, h, rng.uniform(0.25, 0.60)))
             break
-    else:
-        raise ValueError(f"{filename} 嘗試 200 次後仍找不到可放置誤檢框的背景區域")
 
     rng.shuffle(predictions)
     return predictions
@@ -73,12 +73,13 @@ def simulate_image(filename, boxes, classes, rng):
 def generate(source: Path, destination: Path, seed: int) -> None:
     if not source.is_dir():
         raise ValueError(f"找不到標註資料夾 {source}")
-    if source.resolve() == destination.resolve():
-        raise ValueError("預測與標註需要不同的資料夾")
+    src, dest = source.resolve(), destination.resolve()
+    if src.is_relative_to(dest) or dest.is_relative_to(src):
+        raise ValueError("標註與預測資料夾不能相同或互相包含")
     annotations = read_annotations(source)
+    if not annotations:
+        raise ValueError(f"{source} 中找不到 .txt 標註檔")
     classes = sorted({row[0] for boxes in annotations.values() for row in boxes})
-    if not classes:
-        raise ValueError(f"{source} 中至少需要一個標註框才能取得類別編號")
 
     rng = random.Random(seed)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -87,10 +88,12 @@ def generate(source: Path, destination: Path, seed: int) -> None:
         staged.mkdir()
         total = 0
         for filename, boxes in annotations.items():
-            predictions = simulate_image(filename, boxes, classes, rng)
+            predictions = simulate_image(boxes, classes, rng)
             lines = [f"{c} {x:.6f} {y:.6f} {w:.6f} {h:.6f} {score:.6f}\n"
                      for c, x, y, w, h, score in predictions]
-            (staged / filename).write_bytes("".join(lines).encode("ascii"))
+            output = staged / filename
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes("".join(lines).encode("ascii"))
             total += len(predictions)
 
         if destination.is_dir() and any(destination.iterdir()):
@@ -106,7 +109,7 @@ def generate(source: Path, destination: Path, seed: int) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--gt-dir", type=Path, default=Path("box"), help="平面五欄 YOLO 標註資料夾（預設 box）")
+    parser.add_argument("--gt-dir", type=Path, default=Path("box"), help="五欄 YOLO 標註資料夾，含子目錄（預設 box）")
     parser.add_argument("--pred-dir", type=Path, default=Path("box-pred"), help="六欄預測輸出資料夾（預設 box-pred）")
     parser.add_argument("--seed", type=int, default=42, help="亂數種子（預設 42）")
     args = parser.parse_args()

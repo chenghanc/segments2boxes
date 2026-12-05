@@ -2,6 +2,8 @@
 
 import argparse
 import csv
+import os
+from contextlib import contextmanager
 from pathlib import Path
 from stat import S_IMODE
 from tempfile import NamedTemporaryFile
@@ -9,6 +11,7 @@ from tempfile import NamedTemporaryFile
 
 COUNTS = ("TP", "FP", "FN")
 SUMMARY_COLUMNS = ("class_id", *COUNTS, "Precision", "Recall", "F1-score")
+TABLE_PREFIXES = {"box": "iou", "cars": "cars-iou"}
 
 
 def read_report(path, columns):
@@ -54,7 +57,34 @@ def replace_table(text, name, table):
     return prefix + start + newline * 2 + table.replace("\n", newline) + newline * 2 + end + suffix
 
 
-def update_tables(readme, report_dir):
+@contextmanager
+def lock_readme_directory(directory):
+    """在 Unix 上序列化 README 更新，避免兩次手動更新覆蓋彼此的結果。"""
+    if os.name != "posix":
+        yield
+        return
+    import fcntl
+
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def update_tables(readme, report_dir, dataset=None):
+    suffix = "-pred-evaluation"
+    if report_dir.name.endswith(suffix):
+        report_dataset = report_dir.name.removesuffix(suffix)
+        if dataset is not None and dataset != report_dataset:
+            raise ValueError(f"報表目錄屬於 {report_dataset}，與指定的 {dataset} 不符")
+        dataset = report_dataset
+    if dataset is None:
+        dataset = "box"
+    if dataset not in TABLE_PREFIXES:
+        raise ValueError(f"README 表格僅支援 box 與 cars，收到 {dataset!r}")
+
     images, totals = image_table(read_report(report_dir / "per_image.csv", ("image", *COUNTS)))
     summary = read_report(report_dir / "summary.csv", SUMMARY_COLUMNS)
     overall = [tuple(map(int, row[1:4])) for row in summary if row[0] == "overall"]
@@ -63,28 +93,41 @@ def update_tables(readme, report_dir):
     summary_lines = [table_row(SUMMARY_COLUMNS), "|---|---:|---:|---:|---:|---:|---:|"]
     summary_lines.extend(table_row(row) for row in summary)
 
-    original = readme.read_bytes().decode("utf-8")
-    updated = replace_table(original, "iou-per-image", images)
-    updated = replace_table(updated, "iou-summary", "\n".join(summary_lines))
-    if updated == original:
-        return
+    prefix = TABLE_PREFIXES[dataset]
+    with lock_readme_directory(readme.parent):
+        original = readme.read_bytes().decode("utf-8")
+        updated = original
+        if dataset == "cars" and "<!-- BEGIN cars-iou-" not in original and "<!-- END cars-iou-" not in original:
+            newline = "\r\n" if "\r\n" in original else "\n"
+            section = [
+                "### cars 評估結果", "", "#### 逐圖結果", "",
+                "<!-- BEGIN cars-iou-per-image -->", "<!-- END cars-iou-per-image -->", "",
+                "#### 整體與各類別結果", "",
+                "<!-- BEGIN cars-iou-summary -->", "<!-- END cars-iou-summary -->", "",
+            ]
+            updated += (newline if original.endswith(newline) else newline * 2) + newline.join(section)
+        updated = replace_table(updated, f"{prefix}-per-image", images)
+        updated = replace_table(updated, f"{prefix}-summary", "\n".join(summary_lines))
+        if updated == original:
+            return
 
-    temporary = NamedTemporaryFile(dir=readme.parent, delete=False)
-    path = Path(temporary.name)
-    try:
-        with temporary:
-            temporary.write(updated.encode("utf-8"))
-        path.chmod(S_IMODE(readme.stat().st_mode))
-        path.replace(readme)
-    finally:
-        path.unlink(missing_ok=True)
+        temporary = NamedTemporaryFile(dir=readme.parent, delete=False)
+        path = Path(temporary.name)
+        try:
+            with temporary:
+                temporary.write(updated.encode("utf-8"))
+            path.chmod(S_IMODE(readme.stat().st_mode))
+            path.replace(readme)
+        finally:
+            path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dataset", choices=TABLE_PREFIXES, help="依報表目錄名稱選取 box 或 cars，自訂目錄預設 box")
     parser.add_argument("--report-dir", type=Path, required=True, help="含 per_image.csv 和 summary.csv 的資料夾")
     args = parser.parse_args()
     try:
-        update_tables(Path(__file__).resolve().with_name("README.md"), args.report_dir)
+        update_tables(Path(__file__).resolve().with_name("README.md"), args.report_dir, args.dataset)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(1, f"README 表格更新失敗：{exc}\n")
